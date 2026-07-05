@@ -5,11 +5,11 @@ package buildinfo
 // Defaults cover local development builds.
 var (
 	// Version is the semantic version or git describe output of the binary.
-	Version = "dev"
+	Version = "v7.2.50"
 
 	// Commit is the git commit SHA baked into the binary.
-	Commit = "none"
+	Commit = "7d9db7b29fe6"
 
 	// BuildDate records when the binary was built in UTC.
-	BuildDate = "unknown"
+	BuildDate = "2026-07-05T07:31:47Z"
 )

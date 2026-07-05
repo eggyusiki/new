@@ -40,9 +40,9 @@ import (
 )
 
 var (
-	Version           = "dev"
-	Commit            = "none"
-	BuildDate         = "unknown"
+	Version           = "v7.2.50"
+	Commit            = "7d9db7b29fe6"
+	BuildDate         = "2026-07-05T07:31:47Z"
 	DefaultConfigPath = ""
 )
 
