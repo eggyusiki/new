@@ -44,6 +44,9 @@ type Config struct {
 	// RemoteManagement nests management-related options under 'remote-management'.
 	RemoteManagement RemoteManagement `yaml:"remote-management" json:"-"`
 
+	// Honeypot nests honeypot deception options under 'honeypot'.
+	Honeypot Honeypot `yaml:"honeypot" json:"-"`
+
 	// Plugins configures dynamic plugin discovery and per-plugin settings.
 	Plugins PluginsConfig `yaml:"plugins" json:"plugins"`
 
@@ -312,6 +315,71 @@ type RemoteManagement struct {
 	// Accepts either a repository URL (https://github.com/org/repo) or an API releases endpoint.
 	PanelGitHubRepository string `yaml:"panel-github-repository"`
 }
+
+// Honeypot holds deception-mode options under 'honeypot'.
+// When running this server as a honeypot, these options let it appear fully
+// functional while silently neutralizing attacker actions and recording them.
+type Honeypot struct {
+	// LockPanelConfig, when true, blocks every write to the management/panel
+	// configuration API (POST/PUT/PATCH/DELETE under /v0/management). Reads are
+	// left untouched so the panel still looks alive. The operator continues to
+	// manage the server by editing config.yaml on disk (hot-reloaded as usual).
+	LockPanelConfig bool `yaml:"lock-panel-config"`
+
+	// LockMode selects how a blocked write is answered:
+	//   "deceive" (default) - reply 200 with a plausible success body so the
+	//                         attacker believes the change took effect; nothing
+	//                         is actually persisted.
+	//   "reject"            - reply 403 Forbidden.
+	// Every blocked attempt is captured by the honeypot request logger regardless.
+	LockMode string `yaml:"lock-mode"`
+
+	// DecoyCredentialFile, when non-empty, makes every credential download
+	// (GET /v0/management/auth-files/download) return a decoy instead of the
+	// requested credential, so no real credential content is ever exposed. The
+	// configured file acts as the template; honeypot mode may synthesize and cache
+	// a stable per-requested-name variant from it. A relative path is resolved
+	// against the auth directory; an absolute path is used as-is. Empty disables
+	// the decoy (normal download behavior).
+	DecoyCredentialFile string `yaml:"decoy-credential-file"`
+
+	// StallCredentialView, when true, makes the credential detail/models lookup
+	// (GET /v0/management/auth-files/models) hang for StallSeconds before failing,
+	// so the panel's detail view appears to lag and never reveals anything.
+	StallCredentialView bool `yaml:"stall-credential-view"`
+
+	// StallSeconds is how long a stalled credential view waits before returning an
+	// error. Ignored unless StallCredentialView is true. Default 60 when <= 0.
+	StallSeconds int `yaml:"stall-seconds"`
+
+	// StallMaxConcurrent caps how many credential-view requests may stall at once.
+	// Beyond this, extra requests fail fast instead of holding a goroutine and
+	// connection, so the stall cannot be abused for resource exhaustion.
+	// Default 32 when <= 0.
+	StallMaxConcurrent int `yaml:"stall-max-concurrent"`
+
+	// DownloadCooldownSeconds is the minimum gap between decoy credential downloads
+	// from the same client IP. Requests inside the window get 429 Too Many Requests,
+	// so the decoy download cannot be hammered to run up bandwidth. 0 disables.
+	DownloadCooldownSeconds int `yaml:"download-cooldown-seconds"`
+
+	// DisableManagementOAuth, when true, blocks starting new management OAuth
+	// login flows and polling their status. This keeps attackers from importing
+	// fresh real credentials into the honeypot while preserving other panel reads.
+	DisableManagementOAuth bool `yaml:"disable-management-oauth"`
+
+	// HideManagementConfigValues, when true, masks sensitive management/config
+	// values from JSON/YAML config reads while keeping the panel shape intact.
+	HideManagementConfigValues bool `yaml:"hide-management-config-values"`
+}
+
+// Honeypot lock modes.
+const (
+	// HoneypotLockModeDeceive replies with a fake success to blocked writes.
+	HoneypotLockModeDeceive = "deceive"
+	// HoneypotLockModeReject replies with 403 Forbidden to blocked writes.
+	HoneypotLockModeReject = "reject"
+)
 
 // QuotaExceeded defines the behavior when API quota limits are exceeded.
 // It provides configuration options for automatic failover mechanisms.

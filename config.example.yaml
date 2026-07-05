@@ -32,6 +32,61 @@ remote-management:
   # GitHub repository for the management control panel. Accepts a repository URL or releases API URL.
   panel-github-repository: "https://github.com/router-for-me/Cli-Proxy-API-Management-Center"
 
+# Honeypot deception mode.
+# Use this when the server is deployed as a honeypot: it stays fully browsable so
+# it looks like a real, valuable target, but attacker actions are neutralized and
+# every request/response is recorded under the "honeypot/" directory.
+# All options below default OFF; enable them ONLY on a dedicated honeypot host.
+# A typical honeypot turns everything in this block on at once. Regular users
+# should leave this whole section absent or all-off.
+honeypot:
+  # Lock the management/panel configuration. When true, every write to the
+  # management API (POST/PUT/PATCH/DELETE under /v0/management) is blocked and
+  # nothing is persisted, so no one can change the existing panel configuration.
+  # Reads (GET) still work, so the panel keeps looking alive. Manage the server
+  # by editing this config.yaml on disk (changes are hot-reloaded as usual).
+  lock-panel-config: false
+
+  # How a blocked write is answered:
+  #   deceive (default) - reply 200 with {"status":"ok"} so the attacker believes
+  #                       the change succeeded, while nothing is actually saved.
+  #   reject            - reply 403 Forbidden.
+  # Blocking writes above also stops anyone from adding or deleting account
+  # credentials (upload/delete are writes), so keep lock-panel-config on.
+  lock-mode: deceive
+
+  # Credential download decoy. When set, every credential download
+  # (GET /v0/management/auth-files/download) returns a decoy instead of the
+  # requested credential, so no real credential is ever exposed. This file acts
+  # as the template; honeypot mode may synthesize and cache a stable per-name
+  # variant from it. A relative path is resolved against auth-dir; an absolute
+  # path is used as-is. Empty = off.
+  # Honeypot example value: "chatgpt_1_20260703T095651Z.json"
+  decoy-credential-file: ""
+
+  # Stall the credential detail/models view. When true, opening a credential's
+  # detail (GET /v0/management/auth-files/models) hangs for stall-seconds and then
+  # fails, so the detail panel just spins and never reveals credential information.
+  stall-credential-view: false
+  stall-seconds: 60
+  # Cap simultaneously stalled detail-view requests; extra ones fail fast so the
+  # stall cannot be abused to exhaust goroutines/connections. Default 32.
+  stall-max-concurrent: 32
+
+  # Minimum seconds between decoy credential downloads from the same client IP.
+  # Requests inside the window get 429, so nobody can hammer the download to run
+  # up bandwidth. 0 disables the cooldown.
+  download-cooldown-seconds: 0
+
+  # Block Management API OAuth login/import flows so attackers cannot add their
+  # own fresh real credentials into the honeypot. Existing traffic capture and
+  # normal proxy usage remain unaffected.
+  disable-management-oauth: false
+
+  # Mask sensitive config values from GET /v0/management/config and
+  # GET /v0/management/config.yaml while preserving overall structure.
+  hide-management-config-values: false
+
 # Authentication directory (supports ~ for home directory)
 auth-dir: "~/.cli-proxy-api"
 

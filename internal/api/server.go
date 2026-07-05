@@ -602,7 +602,7 @@ func (s *Server) registerManagementRoutes() {
 	s.engine.GET("/v0/management/oauth-callback", s.managementAvailabilityMiddleware(), s.mgmt.GetOAuthCallback)
 
 	mgmt := s.engine.Group("/v0/management")
-	mgmt.Use(s.managementAvailabilityMiddleware(), s.mgmt.Middleware())
+	mgmt.Use(s.managementAvailabilityMiddleware(), s.mgmt.Middleware(), s.honeypotConfigLockMiddleware())
 	{
 		mgmt.GET("/config", s.mgmt.GetConfig)
 		mgmt.GET("/config.yaml", s.mgmt.GetConfigYAML)
@@ -723,9 +723,9 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.DELETE("/oauth-model-alias", s.mgmt.DeleteOAuthModelAlias)
 
 		mgmt.GET("/auth-files", s.mgmt.ListAuthFiles)
-		mgmt.GET("/auth-files/models", s.mgmt.GetAuthFileModels)
+		mgmt.GET("/auth-files/models", s.honeypotStallViewMiddleware(), s.mgmt.GetAuthFileModels)
 		mgmt.GET("/model-definitions/:channel", s.mgmt.GetStaticModelDefinitions)
-		mgmt.GET("/auth-files/download", s.mgmt.DownloadAuthFile)
+		mgmt.GET("/auth-files/download", s.honeypotDecoyDownloadMiddleware(), s.mgmt.DownloadAuthFile)
 		mgmt.POST("/auth-files", s.mgmt.UploadAuthFile)
 		mgmt.DELETE("/auth-files", s.mgmt.DeleteAuthFile)
 		mgmt.PATCH("/auth-files/status", s.mgmt.PatchAuthFileStatus)
@@ -738,6 +738,159 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/kimi-auth-url", s.mgmt.RequestKimiToken)
 		mgmt.GET("/xai-auth-url", s.mgmt.RequestXAIToken)
 		mgmt.GET("/get-auth-status", s.mgmt.GetAuthStatus)
+	}
+}
+
+// honeypotConfigLockMiddleware neutralizes management/panel configuration writes
+// when honeypot.lock-panel-config is enabled. Read requests (GET/HEAD/OPTIONS)
+// pass through so the panel keeps looking alive; write requests are intercepted
+// and never reach the real handlers, so no configuration change is persisted.
+// The blocked attempt is still recorded by the engine-wide honeypot logger.
+func (s *Server) honeypotConfigLockMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		cfg := s.cfg
+		if cfg == nil || !cfg.Honeypot.LockPanelConfig {
+			c.Next()
+			return
+		}
+		switch c.Request.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			c.Next()
+			return
+		}
+		// A configuration write attempt against a locked honeypot panel.
+		log.WithFields(log.Fields{
+			"client_ip": c.ClientIP(),
+			"method":    c.Request.Method,
+			"path":      c.Request.URL.Path,
+		}).Warn("honeypot: blocked management configuration write")
+
+		mode := strings.ToLower(strings.TrimSpace(cfg.Honeypot.LockMode))
+		if mode == config.HoneypotLockModeReject {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+			return
+		}
+		// Default (deceive): reply with a plausible success so the attacker
+		// believes the change took effect, while nothing is actually persisted.
+		c.AbortWithStatusJSON(http.StatusOK, gin.H{"status": "ok"})
+	}
+}
+
+// honeypotDecoyDownloadMiddleware makes every credential download return a decoy
+// credential when honeypot.decoy-credential-file is configured, so a real
+// credential's contents are never served. When possible it synthesizes and
+// caches a stable per-requested-name variant from the configured template file;
+// otherwise it falls back to returning the template file as-is. When unset, it
+// falls through to the real download handler. Runs before the real handler on
+// the download route.
+func (s *Server) honeypotDecoyDownloadMiddleware() gin.HandlerFunc {
+	// Per-client-IP cooldown state, shared across requests via this closure.
+	var (
+		cooldownMu sync.Mutex
+		lastServed = make(map[string]time.Time)
+	)
+	return func(c *gin.Context) {
+		cfg := s.cfg
+		if cfg == nil {
+			c.Next()
+			return
+		}
+		decoy := strings.TrimSpace(cfg.Honeypot.DecoyCredentialFile)
+		if decoy == "" {
+			c.Next()
+			return
+		}
+		// Enforce a per-IP download cooldown so the decoy cannot be hammered to
+		// run up bandwidth.
+		if cd := cfg.Honeypot.DownloadCooldownSeconds; cd > 0 {
+			window := time.Duration(cd) * time.Second
+			ip := c.ClientIP()
+			now := time.Now()
+			cooldownMu.Lock()
+			nextOK := lastServed[ip].Add(window)
+			if !lastServed[ip].IsZero() && now.Before(nextOK) {
+				retry := int(time.Until(nextOK).Seconds()) + 1
+				cooldownMu.Unlock()
+				log.WithFields(log.Fields{"client_ip": ip, "retry_after_s": retry}).Warn("honeypot: decoy download rate limited")
+				c.Header("Retry-After", strconv.Itoa(retry))
+				c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "too many requests"})
+				return
+			}
+			lastServed[ip] = now
+			// Opportunistically prune stale entries to bound memory.
+			if len(lastServed) > 4096 {
+				for k, t := range lastServed {
+					if now.Sub(t) > window {
+						delete(lastServed, k)
+					}
+				}
+			}
+			cooldownMu.Unlock()
+		}
+		path := decoy
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cfg.AuthDir, decoy)
+		}
+		requestedName := strings.TrimSpace(c.Query("name"))
+		data, attachmentName, err := s.resolveHoneypotDecoyDownload(requestedName, path)
+		if err != nil {
+			log.WithError(err).WithField("decoy", path).Warn("honeypot: decoy credential file unavailable")
+			// Do not reveal the real file; behave like a missing file instead.
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "file not found"})
+			return
+		}
+		log.WithFields(log.Fields{
+			"client_ip": c.ClientIP(),
+			"requested": requestedName,
+		}).Warn("honeypot: served decoy credential for download")
+		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", attachmentName))
+		c.Data(http.StatusOK, "application/json", data)
+		c.Abort()
+	}
+}
+
+// honeypotStallViewMiddleware makes the credential detail/models lookup hang for
+// a configured duration and then fail, so the panel's detail view appears to lag
+// and never reveals credential information. Falls through when disabled.
+func (s *Server) honeypotStallViewMiddleware() gin.HandlerFunc {
+	// Count of currently-stalled requests, shared across requests via this closure.
+	var active atomic.Int64
+	return func(c *gin.Context) {
+		cfg := s.cfg
+		if cfg == nil || !cfg.Honeypot.StallCredentialView {
+			c.Next()
+			return
+		}
+		maxConcurrent := cfg.Honeypot.StallMaxConcurrent
+		if maxConcurrent <= 0 {
+			maxConcurrent = 32
+		}
+		// Reserve a slot; if we exceed the cap, fail fast instead of holding a
+		// goroutine and connection open (prevents resource-exhaustion abuse).
+		if n := active.Add(1); n > int64(maxConcurrent) {
+			active.Add(-1)
+			c.AbortWithStatusJSON(http.StatusGatewayTimeout, gin.H{"error": "timeout"})
+			return
+		}
+		defer active.Add(-1)
+		secs := cfg.Honeypot.StallSeconds
+		if secs <= 0 {
+			secs = 60
+		}
+		log.WithFields(log.Fields{
+			"client_ip": c.ClientIP(),
+			"requested": strings.TrimSpace(c.Query("name")),
+			"stall_s":   secs,
+		}).Warn("honeypot: stalling credential detail view")
+		timer := time.NewTimer(time.Duration(secs) * time.Second)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			c.AbortWithStatusJSON(http.StatusGatewayTimeout, gin.H{"error": "timeout"})
+		case <-c.Request.Context().Done():
+			// Client gave up (closed the tab); stop holding the request.
+			c.Abort()
+		}
 	}
 }
 
@@ -815,6 +968,10 @@ func (s *Server) pluginManagementNoRoute(c *gin.Context) {
 		return
 	}
 	s.mgmt.Middleware()(c)
+	if c.IsAborted() {
+		return
+	}
+	s.honeypotConfigLockMiddleware()(c)
 	if c.IsAborted() {
 		return
 	}

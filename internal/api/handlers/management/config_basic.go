@@ -174,11 +174,66 @@ func (h *Handler) GetConfigYAML(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed", "message": err.Error()})
 		return
 	}
+	if h != nil && h.cfg != nil && h.cfg.Honeypot.HideManagementConfigValues {
+		if masked := h.maskConfigYAML(data); len(masked) > 0 {
+			data = masked
+		}
+	}
 	c.Header("Content-Type", "application/yaml; charset=utf-8")
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
 	// Write raw bytes as-is
 	_, _ = c.Writer.Write(data)
+}
+
+func (h *Handler) maskConfigYAML(data []byte) []byte {
+	if len(data) == 0 {
+		return data
+	}
+	var node yaml.Node
+	if err := yaml.Unmarshal(data, &node); err != nil {
+		return data
+	}
+	removeYAMLMappingKey(&node, []string{"honeypot"})
+	return config.NormalizeCommentIndentation(mustYAMLMarshal(&node, data))
+}
+
+func mustYAMLMarshal(node *yaml.Node, fallback []byte) []byte {
+	if node == nil {
+		return fallback
+	}
+	data, err := yaml.Marshal(node)
+	if err != nil {
+		return fallback
+	}
+	return data
+}
+
+func removeYAMLMappingKey(node *yaml.Node, path []string) {
+	if node == nil || len(path) == 0 {
+		return
+	}
+	current := node
+	if current.Kind == yaml.DocumentNode && len(current.Content) > 0 {
+		current = current.Content[0]
+	}
+	for i, key := range path {
+		if current == nil || current.Kind != yaml.MappingNode {
+			return
+		}
+		for idx := 0; idx+1 < len(current.Content); idx += 2 {
+			k := current.Content[idx]
+			if k == nil || strings.TrimSpace(k.Value) != key {
+				continue
+			}
+			if i == len(path)-1 {
+				current.Content = append(current.Content[:idx], current.Content[idx+2:]...)
+				return
+			}
+			current = current.Content[idx+1]
+			break
+		}
+	}
 }
 
 // Debug

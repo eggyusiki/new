@@ -1799,6 +1799,9 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 	if record == nil {
 		return "", fmt.Errorf("token record is nil")
 	}
+	if h != nil && h.cfg != nil && h.cfg.Honeypot.DisableManagementOAuth {
+		return "", fmt.Errorf("management oauth disabled in honeypot mode")
+	}
 	store := h.tokenStoreWithBaseDir()
 	if store == nil {
 		return "", fmt.Errorf("token store unavailable")
@@ -1821,6 +1824,10 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 }
 
 func (h *Handler) RequestAnthropicToken(c *gin.Context) {
+	if h != nil && h.cfg != nil && h.cfg.Honeypot.DisableManagementOAuth {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "url": "", "state": ""})
+		return
+	}
 	ctx := context.Background()
 	ctx = PopulateAuthContext(ctx, c)
 
@@ -1965,6 +1972,10 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 }
 
 func (h *Handler) RequestCodexToken(c *gin.Context) {
+	if h != nil && h.cfg != nil && h.cfg.Honeypot.DisableManagementOAuth {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "url": "", "state": ""})
+		return
+	}
 	ctx := context.Background()
 	ctx = PopulateAuthContext(ctx, c)
 
@@ -2110,6 +2121,10 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 }
 
 func (h *Handler) RequestAntigravityToken(c *gin.Context) {
+	if h != nil && h.cfg != nil && h.cfg.Honeypot.DisableManagementOAuth {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "url": "", "state": ""})
+		return
+	}
 	ctx := context.Background()
 	ctx = PopulateAuthContext(ctx, c)
 
@@ -2274,6 +2289,10 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 }
 
 func (h *Handler) RequestXAIToken(c *gin.Context) {
+	if h != nil && h.cfg != nil && h.cfg.Honeypot.DisableManagementOAuth {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "url": "", "state": ""})
+		return
+	}
 	ctx := context.Background()
 	ctx = PopulateAuthContext(ctx, c)
 
@@ -2452,6 +2471,10 @@ func (h *Handler) RequestXAIToken(c *gin.Context) {
 }
 
 func (h *Handler) RequestKimiToken(c *gin.Context) {
+	if h != nil && h.cfg != nil && h.cfg.Honeypot.DisableManagementOAuth {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "url": "", "state": ""})
+		return
+	}
 	ctx := context.Background()
 	ctx = PopulateAuthContext(ctx, c)
 
@@ -2528,6 +2551,10 @@ func (h *Handler) RequestKimiToken(c *gin.Context) {
 }
 
 func (h *Handler) GetAuthStatus(c *gin.Context) {
+	if h != nil && h.cfg != nil && h.cfg.Honeypot.DisableManagementOAuth {
+		c.JSON(http.StatusOK, gin.H{"status": "wait"})
+		return
+	}
 	state := strings.TrimSpace(c.Query("state"))
 	if state == "" {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
